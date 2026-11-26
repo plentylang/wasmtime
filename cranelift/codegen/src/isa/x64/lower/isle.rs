@@ -17,8 +17,8 @@ use crate::isa::x64::inst::{ReturnCallInfo, args::*, regs};
 use crate::isa::x64::lower::{InsnInput, emit_vm_call};
 use crate::machinst::isle::*;
 use crate::machinst::{
-    ArgPair, CallArgList, CallInfo, CallRetList, InstOutput, MachInst, VCodeConstant,
-    VCodeConstantData,
+    ArgPair, CallArgList, CallInfo, CallRetList, InputSourceInst, InstOutput, MachInst,
+    VCodeConstant, VCodeConstantData,
 };
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -464,6 +464,48 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
     #[inline]
     fn has_avx(&mut self) -> bool {
         self.backend.x64_flags.has_avx()
+    }
+
+    fn can_reuse_fdiv_numerator(
+        &mut self,
+        divide: Inst,
+        numerator: Value,
+        denominator: Value,
+    ) -> bool {
+        if self.backend.flags.opt_level() == crate::settings::OptLevel::None {
+            return false;
+        }
+        let func = self.lower_ctx.f;
+        let InputSourceInst::UniqueUse(convert, _) = self
+            .lower_ctx
+            .get_value_as_source_or_const(denominator)
+            .inst
+        else {
+            return false;
+        };
+        // Keep the conversion at the same point relative to trapping
+        // instructions, memory effects and other floating operations.
+        if func.layout.prev_inst(divide) != Some(convert) {
+            return false;
+        }
+        let Some(def) = func.dfg.value_def(numerator).inst() else {
+            return false;
+        };
+        // A locally computed numerator could add conversion latency to its
+        // own critical path. Restrict reuse to constants placed earlier.
+        if func.layout.inst_block(def) == func.layout.inst_block(divide) {
+            return false;
+        }
+        let data = &func.dfg.insts[def];
+        match data.opcode() {
+            Opcode::F64const => true,
+            Opcode::Extractlane => func
+                .dfg
+                .value_def(data.arguments(&func.dfg.value_lists)[0])
+                .inst()
+                .is_some_and(|vector| func.dfg.insts[vector].opcode() == Opcode::Vconst),
+            _ => false,
+        }
     }
 
     #[inline]
