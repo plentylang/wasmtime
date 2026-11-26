@@ -2805,6 +2805,21 @@
 
 ;; Rules for `fdiv` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+(decl pure can_reuse_fdiv_numerator (Inst Value Value) bool)
+(extern constructor can_reuse_fdiv_numerator can_reuse_fdiv_numerator)
+
+;; An AVX scalar conversion takes its upper lane from a separate register.
+;; When the only consumer is this division, it reads just the converted low
+;; lane and takes its own upper lane from the numerator. Reuse an invariant
+;; numerator already live here to avoid both a fresh zero and a loop-carried
+;; dependency on the previous conversion.
+(rule 1 (lower inst @ (fdiv $F64 numerator denominator @
+                         (fcvt_from_sint $F64 src @ (value_type (ty_int (ty_32_or_64 ty))))))
+      (if-let true (has_avx))
+      (if-let true (can_reuse_fdiv_numerator inst numerator denominator))
+      (let ((upper Xmm (put_in_xmm numerator)))
+        (x64_divsd upper (x64_cvtsi2sd ty upper src))))
+
 (rule (lower (fdiv $F32 x y))
       (x64_divss x y))
 (rule (lower (fdiv $F64 x y))
